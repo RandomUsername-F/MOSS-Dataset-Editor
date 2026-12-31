@@ -205,7 +205,7 @@
       </div>
 
       <div id="tab-txt" class="tab-content" style="display:none;">
-        <button class="btn" title="Replace summary.caption with this text" onclick="copyTxtToSummary()">📋 Copy to summary caption</button>
+        <div class="llm-row"><button class="btn" title="Replace summary.caption with this text" onclick="copyTxtToSummary()">📋 Copy to summary caption</button><label class="btn" title="Include this caption in every LLM request as reference context"><input type="checkbox" id="txt-ctx"> Send as LLM context</label></div>
         <textarea id="txt-caption" readonly spellcheck="false" placeholder="No .txt file for this image."></textarea>
       </div>
     </aside>

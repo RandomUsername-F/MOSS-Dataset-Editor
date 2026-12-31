@@ -38,8 +38,20 @@ llmCfg.retries ??= 2;
 const llmSave = () => { try { localStorage.setItem('llm_cfg', JSON.stringify(llmCfg)); } catch { /* storage unavailable */ } };
 $('llm-url').value = llmCfg.url;
 $('llm-url').onchange = e => { llmCfg.url = e.target.value.trim() || LLM_DEFAULT_URL; llmSave(); };
+try { $('txt-ctx').checked = localStorage.getItem('txt_ctx') === '1'; } catch { /* storage unavailable */ }
+$('txt-ctx').onchange = e => { try { localStorage.setItem('txt_ctx', e.target.checked ? '1' : '0'); } catch { /* storage unavailable */ } };
+// Text caption tab toggle: the image's .txt caption, if there is one, goes into every request as reference context
+const llmTxtContext = () => {
+  const t = $('txt-ctx').checked && $('txt-caption').value.trim();
+  return t ? `Reference caption of this image from the dataset's text file (use it as context; it may be imprecise or incomplete): ${JSON.stringify(t)}` : '';
+};
 // Hint: the companion field (tags for a caption request, caption for a tags request) is added as extra context
 // (toggle: LLM request settings popup)
+// Append mode (macro): the new text or tags are added to what is already there, and the model is told what exists so it only adds new things
+const llmHints = (...parts) => parts.filter(Boolean).join('\n\n');
+const llmAppendHint = (what, existing) => existing?.length ? `Existing ${what} (you are ADDING to it: write only new information that it does not already cover, and do not repeat it): ${JSON.stringify(existing)}` : '';
+const llmJoin = (a, b) => [a?.trim(), b].filter(Boolean).join(' ');
+const llmMerge = (a, b) => { const seen = new Set(a.map(x => x.toLowerCase())); return [...a, ...b.filter(x => !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase()))]; };
 const llmHint = (what, val) => (llmCfg.hint && val?.length) ? `Existing ${what} (hint only, keep your answer consistent with it): ${JSON.stringify(val)}` : '';
 
 /* ---- Request building ---- */
@@ -51,6 +63,8 @@ const fillDeep = (o, v) => typeof o === 'string' ? fillText(o, v)
 function llmPrompt(task, vars, cfg = llmCfg) { // the exact prompt text of a task: special instructions and hint included
   const p = cfg.prompts[task], extra = [];
   const text = fillText(p, { width: sceneData.width, height: sceneData.height, special: cfg.special || '', ...vars });
+  const txtCtx = task === 'review' || task === 'item_text' ? '' : llmTxtContext();
+  if (txtCtx) extra.push(txtCtx);
   if (task !== 'review' && cfg.special?.trim() && !p.includes('{{special}}')) extra.push(`Special instructions from the user about this dataset (always follow them):\n${cfg.special.trim()}`);
   if (vars.text !== undefined && !p.includes('{{text}}')) extra.push(vars.text // text elements: the literal rendered string is always passed
     ? `This element is a text element. The exact string it renders is ${JSON.stringify(vars.text)}. Take it into account and never alter, translate or rewrite it; describe its typography and surface treatment (font style, weight, color, size, spacing, effects), not what it says.`
@@ -159,33 +173,35 @@ async function llmSend(task, vars, img, crop) {
 /* ---- Steps (each overwrites only its own field) ---- */
 const llmSet = fn => { recordState(); fn(); renderAll(); };
 
-async function llmSummaryCaption(img, alive) {
-  const t = await llmAsk('scene_caption', { context: llmContext(null, false), hint: llmHint('medium tags of this image', sceneData.summary.meta) }, img);
+async function llmSummaryCaption(img, alive, append) {
+  const s = sceneData.summary;
+  const t = await llmAsk('scene_caption', { context: llmContext(null, false), hint: llmHints(llmHint('medium tags of this image', s.meta), append && llmAppendHint('caption', s.caption)) }, img);
   alive();
-  llmSet(() => { sceneData.summary.caption = t; });
+  llmSet(() => { s.caption = append ? llmJoin(s.caption, t) : t; });
 }
-async function llmSummaryTags(img, alive) {
-  const list = llmList(await llmAsk('scene_tags', { context: llmContext(null, false), hint: llmHint('caption of this image', sceneData.summary.caption) }, img));
+async function llmSummaryTags(img, alive, append) {
+  const s = sceneData.summary;
+  const list = llmList(await llmAsk('scene_tags', { context: llmContext(null, false), hint: llmHints(llmHint('caption of this image', s.caption), append && llmAppendHint('tags (return only tags that are not listed yet)', s.meta)) }, img));
   alive();
-  llmSet(() => { sceneData.summary.meta = list; });
+  llmSet(() => { s.meta = append ? llmMerge(s.meta, list) : list; });
 }
-async function llmPalette(img, alive) {
+async function llmPalette(img, alive, append) {
   const hex = llmList(await llmAsk('palette', {}, img)).map(h => h.match(/#[0-9a-f]{6}/i)?.[0].toLowerCase()).filter(Boolean);
   alive();
   if (!hex.length) throw new Error('The LLM returned no valid hex colors.');
-  llmSet(() => { sceneData.summary.palette = hex.map(h => `${getClosestColorName(h)} ${h}`); });
+  llmSet(() => { const s = sceneData.summary, colors = hex.map(h => `${getClosestColorName(h)} ${h}`); s.palette = append ? llmMerge(s.palette, colors) : colors; });
 }
 const llmText = it => (it.label === 'text' ? (it.text || '') : undefined); // literal string of a text element
 const llmTarget = it => JSON.stringify((({ caption, tags, bbox, ...rest }) => rest)(llmElem(it)));
-async function llmItemCaption(it, img, alive) {
-  const t = llmStripLead(await llmAsk('item_caption', { label: it.label, text: llmText(it), target: llmTarget(it), context: llmContext(it), hint: llmHint('tags of this element', it.tags) }, img, llmCrop(it, img)));
+async function llmItemCaption(it, img, alive, append) {
+  const t = llmStripLead(await llmAsk('item_caption', { label: it.label, text: llmText(it), target: llmTarget(it), context: llmContext(it), hint: llmHints(llmHint('tags of this element', it.tags), append && llmAppendHint('caption', it.caption)) }, img, llmCrop(it, img)));
   alive();
-  if (sceneData.items.includes(it)) llmSet(() => { it.caption = t; });
+  if (sceneData.items.includes(it)) llmSet(() => { it.caption = append ? llmJoin(it.caption, t) : t; });
 }
-async function llmItemTags(it, img, alive) {
-  const list = llmList(await llmAsk('item_tags', { label: it.label, text: llmText(it), target: llmTarget(it), context: llmContext(it), hint: llmHint('caption of this element', it.caption) }, img, llmCrop(it, img)));
+async function llmItemTags(it, img, alive, append) {
+  const list = llmList(await llmAsk('item_tags', { label: it.label, text: llmText(it), target: llmTarget(it), context: llmContext(it), hint: llmHints(llmHint('caption of this element', it.caption), append && llmAppendHint('tags (return only tags that are not listed yet)', it.tags)) }, img, llmCrop(it, img)));
   alive();
-  if (sceneData.items.includes(it)) llmSet(() => { it.tags = list; });
+  if (sceneData.items.includes(it)) llmSet(() => { it.tags = append ? llmMerge(it.tags || [], list) : list; });
 }
 
 async function llmItemText(it, img, alive) { // reads the literal string of a text element from its crop

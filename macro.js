@@ -18,7 +18,7 @@ async function macroItems(s, c, field, fn) {
   for (const [k, it] of todo.entries()) {
     if (macro.stop) throw new Error('Interrupted');
     llmStatus(`\u23f3 Box ${k + 1}/${todo.length}\u2026`);
-    await fn(it, c.img, c.alive);
+    await fn(it, c.img, c.alive, s.mode === 'append');
   }
 }
 
@@ -31,11 +31,11 @@ const MACRO_STEPS = {
   } },
   detect_llm: { name: '\ud83e\udd16 Boxes (LLM)', run: (s, c) => llmDetect(c.img, c.alive) },
   clear: { name: '\ud83d\uddd1 Remove boxes', label: true, run: s => { recordState(); sceneData.items = sceneData.items.filter(it => !macroMatch(s, it)); clearSelection(); renderAll(); } },
-  scene_caption: { name: '\ud83d\udcdd Scene caption', run: (s, c) => llmSummaryCaption(c.img, c.alive) },
-  scene_tags: { name: '\ud83c\udff7 Scene tags', run: (s, c) => llmSummaryTags(c.img, c.alive) },
-  palette: { name: '\ud83c\udfa8 Palette', run: (s, c) => llmPalette(c.img, c.alive) },
-  item_caption: { name: '\ud83d\udcdd Box captions', label: true, scope: true, run: (s, c) => macroItems(s, c, 'caption', llmItemCaption) },
-  item_tags: { name: '\ud83c\udff7 Box tags', label: true, scope: true, run: (s, c) => macroItems(s, c, 'tags', llmItemTags) },
+  scene_caption: { name: '\ud83d\udcdd Scene caption', mode: true, run: (s, c) => llmSummaryCaption(c.img, c.alive, s.mode === 'append') },
+  scene_tags: { name: '\ud83c\udff7 Scene tags', mode: true, run: (s, c) => llmSummaryTags(c.img, c.alive, s.mode === 'append') },
+  palette: { name: '\ud83c\udfa8 Palette', mode: true, run: (s, c) => llmPalette(c.img, c.alive, s.mode === 'append') },
+  item_caption: { name: '\ud83d\udcdd Box captions', label: true, scope: true, mode: true, run: (s, c) => macroItems(s, c, 'caption', llmItemCaption) },
+  item_tags: { name: '\ud83c\udff7 Box tags', label: true, scope: true, mode: true, run: (s, c) => macroItems(s, c, 'tags', llmItemTags) },
   item_text: { name: '🔠 Box text (OCR)', scope: true, run: (s, c) => macroItems({ ...s, label: 'text' }, c, 'text', llmItemText) }
 };
 
@@ -145,6 +145,7 @@ function macroRender() {
     return `<div class="macro-step"><input type="checkbox" data-i="${i}" data-k="enabled" title="Enabled" ${s.enabled !== false ? 'checked' : ''}><b>${i + 1}. ${d.name}</b>`
       + (d.kw ? `<input type="text" data-i="${i}" data-k="keywords" value="${escapeHtml(s.keywords || '')}" placeholder="person, red car">` : '')
       + (d.scope ? sel(i, 'scope', [['all', 'all boxes'], ['empty', 'only empty']], s.scope || 'all') : '')
+      + (d.mode ? sel(i, 'mode', [['replace', 'replace existing'], ['append', 'append to existing']], s.mode || 'replace') : '')
       + (d.label ? sel(i, 'label', ['any', 'character', 'object', 'text'].map(l => [l, l === 'any' ? 'any label' : l]), s.label || 'any') : '')
       + `<span style="flex:1"></span><button class="btn" data-act="up" data-i="${i}">\u2191</button><button class="btn" data-act="down" data-i="${i}">\u2193</button><button class="btn" data-act="del" data-i="${i}">\u2715</button></div>`;
   }).join('') || '<span class="llm-hint">No steps yet. Add one below.</span>';
